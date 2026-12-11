@@ -5,7 +5,7 @@
 <h1 align="center">Email Ticket Cleaner for GLPI</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/release-1.0.0-C61F40" alt="Release 1.0.0" />
+  <img src="https://img.shields.io/badge/release-1.1.0-C61F40" alt="Release 1.1.0" />
   <img src="https://img.shields.io/badge/license-GPLv3-C61F40" alt="GPLv3 license" />
   <img src="https://img.shields.io/badge/GLPI-11.0.11--11.0-C61F40" alt="GLPI 11.0.11-11.0" />
 </p>
@@ -23,7 +23,7 @@ Free and open source. Built and maintained by [OMNICOM s.r.o.](https://omnicom.d
 
 ## Download
 
-Download `emailticketcleaner-X_Y_Z.zip` (currently `emailticketcleaner-1_0_0.zip`) from
+Download `emailticketcleaner-X_Y_Z.zip` (currently `emailticketcleaner-1_1_0.zip`) from
 [Releases](https://github.com/OMNICOM-Digital/emailticketcleaner/releases), or, once the listing is approved,
 install Email Ticket Cleaner from the GLPI Marketplace (**Setup > Plugins > Marketplace**).
 Both are free for everyone. Each release lists the SHA-256 checksum of its zip in the release notes.
@@ -32,9 +32,13 @@ Both are free for everyone. Each release lists the SHA-256 checksum of its zip i
 
 - **Signature removal:** the signature and everything below it (logos, contact and social icons, legal
   disclaimers), recognised by the markers that Outlook, Gmail, Apple Mail and Thunderbird add
-- **Quoted thread removal:** earlier messages quoted in replies and forwards
+- **Quoted thread removal:** earlier messages quoted in replies and forwards. Switch it off to keep the thread:
+  signatures and sign-offs are then removed from each message, and the quoted messages stay (including the
+  signatures of quoted Outlook messages, which Outlook marks `x_Signature`)
 - **Sign-off rules:** the message is cut from a closing phrase on its own line ("Best regards", "Med vennlig
-  hilsen", "Mvh", "Sent from my iPhone", ...). The list is editable.
+  hilsen", "Mvh", "Cordialement", "Z poważaniem", "Sent from my iPhone", ...). Default phrases in English,
+  Norwegian, French, Spanish, Italian, Dutch, Portuguese, Polish, Hungarian, Czech, Slovak, Croatian, Bosnian,
+  Serbian and Slovenian; the list is editable.
 - **Your own rules:** regular expressions that remove recurring text from the message or the ticket title
 - **Banners:** blocks such as Microsoft 365's "You don't often get email from..." notice are removed
 - **Clean formatting:** fonts, colours and styling are removed; text, links, lists, tables and pasted
@@ -56,6 +60,8 @@ Both are free for everyone. Each release lists the SHA-256 checksum of its zip i
    **Setup > Plugins**.
 2. Review the settings (**Setup > Plugins**, the plugin's configure link, or the sliders icon on
    **Setup > Email Ticket Cleaner**), especially the default sign-off list.
+   When you update the plugin, markers and phrases added to the defaults in the new release are appended to your
+   lists; entries you removed earlier are not added back.
 3. Optional: add your own rules in **Setup > Email Ticket Cleaner**.
 
 Cleaning starts with the next mail-collector run. Existing tickets are not changed.
@@ -83,10 +89,14 @@ Cleaning starts with the next mail-collector run. Existing tickets are not chang
 
 ## Good to know
 
-- Plain-text emails carry no markers; they are cleaned only by the sign-off phrases and your own rules.
+- Plain-text emails carry no markers; they are cleaned only by the sign-off phrases and your own rules. With
+  quoted thread removal off, the sign-off cut stops at quoted lines (">"), separator and header lines.
 - Signatures typed by hand, or added by a central signature tool, may carry no marker. The sign-off phrases
   cover most of these.
-- Text written below a signature or a sign-off phrase is removed with it.
+- Text written below a signature or a sign-off phrase is removed with it, down to the next quoted message when
+  quoted thread removal is off. A quoted message is recognised by its mail client's marker or, without one, by a
+  `<blockquote>` and the "On ..., ... wrote:" line above it, a separator line or a header line such as "From:".
+  A quoted message with none of these (no marker, separator or header) cannot be told apart from the reply.
 - In new Outlook and Outlook on the web, the cursor can land inside the signature block. Pictures pasted there,
   above the signature's first line, are kept; the signature is cut from its first line of text. Text typed into
   the signature block is kept when an empty line separates it from the signature, otherwise it is taken for the
@@ -104,7 +114,7 @@ More detail on how it works: [docs/technical-overview.md](docs/technical-overvie
 
 - GLPI 11.0.11 to 11.0.x, on-premise and GLPI Network Cloud
 - PHP 8.2 or later
-- GLPI 12 support is planned for 1.1.0. After an upgrade to GLPI 12, GLPI disables the plugin until a release
+- GLPI 12 support is planned for a later 1.x.0 release. After an upgrade to GLPI 12, GLPI disables the plugin until a release
   supporting it is installed; emails are then imported uncleaned.
 
 ## Source code

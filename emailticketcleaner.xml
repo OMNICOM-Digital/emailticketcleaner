@@ -14,8 +14,8 @@
 
 ### What it removes
 - The signature and everything below it: logos, contact and social icons, legal disclaimers (Outlook, Gmail, Apple Mail and Thunderbird markers)
-- Quoted reply and forward threads
-- Text after a sign-off phrase on its own line, such as "Best regards" or "Sent from my iPhone" (editable list)
+- Quoted reply and forward threads (or keep them: signatures are then removed from each message of the thread)
+- Text after a sign-off phrase on its own line, such as "Best regards", "Cordialement" or "Sent from my iPhone" (editable list in 15 languages)
 - Text matched by your own regular-expression rules, in the message or the ticket title
 - Banners such as Microsoft 365's "You don't often get email from..." notice
 - Fonts, colours and styling; text, links, lists, tables and pasted screenshots stay
@@ -45,6 +45,11 @@ Email Ticket Cleaner is a separate plugin by OMNICOM s.r.o., not a new version o
     <author>OMNICOM</author>
   </authors>
   <versions>
+    <version>
+      <num>1.1.0</num>
+      <compatibility>~11.0.11</compatibility>
+      <download_url>https://github.com/OMNICOM-Digital/emailticketcleaner/releases/download/1.1.0/emailticketcleaner-1_1_0.zip</download_url>
+    </version>
     <version>
       <num>1.0.0</num>
       <compatibility>~11.0.11</compatibility>

@@ -29,6 +29,8 @@ use RuntimeException;
  *
  * Order (HTML): 1. block removal  2. cut at the earliest signature / quote marker  3. sign-off cut
  *               4. regex rules on text  5. formatting strip  6. trim empty leading/trailing blocks.
+ *               With quote removal off, 2. and 3. are made in each message of the thread and stop where the next
+ *               quoted message starts (F-08).
  *
  * Security (04): output is a subset of the input — nodes, attributes and text are removed, never added (P1);
  * regex errors abort the whole clean so the caller keeps the original (P2, P3); work is bounded by input size,
@@ -77,6 +79,40 @@ final class Cleaner
     /** @var list<string> */
     private array $removed_image_tags = [];
 
+    /** 04 P7: with quote removal off, emails with more signature or quote markers than this get no thread cuts. */
+    private const MAX_THREAD_MARKERS = 500;
+
+    /**
+     * Header labels that start the header block of a quoted message ("From:" in the languages of the default
+     * sign-off list, plus Nordic and German as mail clients write them).
+     */
+    private const QUOTE_HEADER_LABELS = [
+        'From', 'Fra', 'Från', 'Von', 'De', 'Da', 'Van', 'Od', 'Feladó', 'Lähettäjä', 'Šalje', 'Pošiljatelj', 'Од',
+    ];
+
+    /**
+     * Quote removal off: where a quoted message starts even without a quote marker (finding F-08). A mail client
+     * that receives a quote can drop its marker (Outlook removes Gmail's "gmail_quote" class), leaving a bare
+     * blockquote, often after a short attribution line ending in ":" ("On ..., ... wrote:"). These only stop a
+     * signature or sign-off cut, they never start one, so they can only keep more of the email (04 P6).
+     */
+    private const THREAD_BOUNDARY_QUERIES = [
+        './/blockquote',
+        // From each blockquote one element back (not every element forward: that is quadratic in siblings, 04 P7).
+        './/blockquote/preceding-sibling::*[1][string-length(normalize-space(.)) <= 300]'
+            . '[substring(normalize-space(.), string-length(normalize-space(.))) = ":"]',
+        // A separator line: <hr>, or a text line of dashes or underscores ("-----Original Message-----").
+        './/hr',
+        './/text()[string-length(normalize-space(.)) <= 80]'
+            . '[starts-with(normalize-space(.), "-----") or starts-with(normalize-space(.), "_____")]',
+        // The header block of a quoted message: a text node starting with a header label (classic Outlook,
+        // plain headers). Text nodes, not elements: an element's string value would be computed per ancestor.
+        // Built from QUOTE_HEADER_LABELS in threadBoundaryQueries().
+    ];
+
+    /** Visible text or image known to come before the cut points: lets hasEnoughBefore() answer without a scan. */
+    private ?DOMNode $content_anchor = null;
+
     /**
      * @param array<string, string>                                 $settings Settings::getAll()
      * @param list<array{id: int, pattern: string, target: string}> $rules    active rules in order
@@ -97,6 +133,7 @@ final class Cleaner
 
         $this->applied            = [];
         $this->removed_image_tags = [];
+        $this->content_anchor     = null;
 
         $previous_limit = ini_get('pcre.backtrack_limit');
         ini_set('pcre.backtrack_limit', self::PCRE_BACKTRACK_LIMIT);
@@ -125,6 +162,66 @@ final class Cleaner
     // Plain text
     // ---------------------------------------------------------------------------------------------------------
 
+    /**
+     * Plain text with quote removal off (finding F-08): cut from a sign-off line only up to the next line that
+     * starts a quoted message, in each message of the thread. Like the HTML boundaries, these lines only stop a
+     * cut, so a wrong match keeps more text, never less.
+     *
+     * @param list<string> $lines
+     * @param array<string, true> $phrases
+     * @return list<string>|null the kept lines, or null when nothing was cut
+     */
+    private function cutTextAtSignoffKeepingQuotes(array $lines, array $phrases): ?array
+    {
+        $kept    = [];
+        $cutting = false;
+        $cut     = false;
+        foreach ($lines as $index => $line) {
+            if ($cutting && !$this->isTextQuoteStart($lines, $index)) {
+                continue;
+            }
+            $cutting = false;
+            if ($index > 0 && isset($phrases[self::normalisePhrase($line)])) {
+                $cutting = $cut = true;
+                continue;
+            }
+            $kept[] = $line;
+        }
+        return $cut ? $kept : null;
+    }
+
+    /**
+     * Whether this plain-text line starts a quoted message: a ">" quote line, a separator line of dashes or
+     * underscores, a header line ("From: ...", QUOTE_HEADER_LABELS), or a short line ending in ":" that is followed
+     * by a ">" quote line ("On ..., ... wrote:").
+     *
+     * @param list<string> $lines
+     */
+    private function isTextQuoteStart(array $lines, int $index): bool
+    {
+        $line = trim($lines[$index]);
+        if ($line === '') {
+            return false;
+        }
+        if (str_starts_with($line, '>') || preg_match('/^(?:-{5,}|_{5,})/u', $line) === 1) {
+            return true;
+        }
+        foreach (self::QUOTE_HEADER_LABELS as $label) {
+            if (str_starts_with($line, $label . ':')) {
+                return true;
+            }
+        }
+        if (mb_strlen($line) <= 300 && str_ends_with($line, ':')) {
+            for ($next = $index + 1, $total = count($lines); $next < $total; $next++) {
+                $following = trim($lines[$next]);
+                if ($following !== '') {
+                    return str_starts_with($following, '>');
+                }
+            }
+        }
+        return false;
+    }
+
     /** @return string|null cleaned text, or null when nothing changed */
     private function cleanText(string $content): ?string
     {
@@ -136,11 +233,19 @@ final class Cleaner
                 throw new RuntimeException('pcre');
             }
             $phrases = $this->signoffPhrases();
-            foreach ($lines as $index => $line) {
-                if ($index > 0 && isset($phrases[self::normalisePhrase($line)])) {
-                    $text            = implode("\n", array_slice($lines, 0, $index));
+            if (!Settings::isEnabled($this->settings, Settings::QUOTE_MARKERS)) {
+                $kept = $this->cutTextAtSignoffKeepingQuotes($lines, $phrases);
+                if ($kept !== null) {
+                    $text            = implode("\n", $kept);
                     $this->applied[] = 'signoff';
-                    break;
+                }
+            } else {
+                foreach ($lines as $index => $line) {
+                    if ($index > 0 && isset($phrases[self::normalisePhrase($line)])) {
+                        $text            = implode("\n", array_slice($lines, 0, $index));
+                        $this->applied[] = 'signoff';
+                        break;
+                    }
                 }
             }
         }
@@ -184,19 +289,27 @@ final class Cleaner
             $changed = $this->removeBlocks($xpath, $root) || $changed;
         }
 
+        // Quote removal off: the quoted messages are kept, so the signature and sign-off cuts stop where the next
+        // quoted message starts and are made in each message of the thread (finding F-08). The quote markers then
+        // only mark these boundaries; nothing is cut at them.
+        $keep_quotes = !Settings::isEnabled($this->settings, Settings::QUOTE_MARKERS);
+
         $cut_selectors = [];
         if (Settings::isEnabled($this->settings, Settings::SIGNATURE_MARKERS)) {
             $cut_selectors['signature'] = Settings::getList($this->settings, Settings::SIGNATURE_MARKER_LIST);
         }
-        if (Settings::isEnabled($this->settings, Settings::QUOTE_MARKERS)) {
+        if (!$keep_quotes) {
             $cut_selectors['quote'] = Settings::getList($this->settings, Settings::QUOTE_MARKER_LIST);
         }
-        if ($cut_selectors !== []) {
+        if ($keep_quotes && isset($cut_selectors['signature'])) {
+            $changed = $this->cutSignaturesKeepingQuotes($xpath, $root, $cut_selectors['signature']) || $changed;
+        } elseif ($cut_selectors !== []) {
             $changed = $this->cutAtEarliestMarker($xpath, $root, $cut_selectors) || $changed;
         }
 
         if (Settings::isEnabled($this->settings, Settings::SIGNOFF_RULES)) {
-            $changed = $this->cutAtSignoff($root) || $changed;
+            $changed = ($keep_quotes ? $this->cutAtSignoffKeepingQuotes($xpath, $root) : $this->cutAtSignoff($root))
+                || $changed;
         }
 
         $changed = $this->applyRulesToTextNodes($root) || $changed;
@@ -274,10 +387,8 @@ final class Cleaner
             if ($node->parentNode === null) {
                 continue;
             }
-            if ($feature === 'signature' && $this->isOutlookTemplate($node)) {
-                // Outlook's block can also hold what the sender typed or pasted (finding F-07): never cut it as a
-                // whole, cut where the signature itself starts (04 P6).
-                $split = $this->outlookSignatureCut($node, $root);
+            if ($feature === 'signature') {
+                $split = $this->signatureSplit($node, $root);
                 if ($split !== null) {
                     $this->cutFrom($split, $root);
                     $this->applied[] = 'signature';
@@ -290,16 +401,198 @@ final class Cleaner
                 $this->applied[] = (string) $feature;
                 return true;
             }
-            if ($feature === 'signature' && $node instanceof DOMElement) {
-                $card = $this->findSignatureCard($node);
-                if ($card !== null && $this->hasEnoughBefore($card, $root)) {
-                    $this->cutFrom($card, $root);
-                    $this->applied[] = 'signature';
-                    return true;
+        }
+        return false;
+    }
+
+    /**
+     * Where to cut for a signature marker, or null to leave it alone (nothing the sender wrote would remain).
+     *
+     * Outlook's own block can also hold what the sender typed or pasted (finding F-07): it is never cut as a whole,
+     * the cut goes where the signature itself starts (04 P6). Any other marker is cut where it starts if something
+     * comes before it, else at its signature card (F-04) if something comes before that.
+     */
+    private function signatureSplit(DOMNode $node, DOMElement $root): ?DOMNode
+    {
+        if ($this->isOutlookTemplate($node)) {
+            return $this->outlookSignatureCut($node, $root);
+        }
+        if ($this->hasEnoughBefore($node, $root)) {
+            return $node;
+        }
+        if ($node instanceof DOMElement) {
+            $card = $this->findSignatureCard($node);
+            if ($card !== null && $this->hasEnoughBefore($card, $root)) {
+                return $card;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Quote removal off (finding F-08): remove the signature of every message in the thread — the reply's and each
+     * quoted message's — but only up to the start of the next quoted message, so the quoted messages stay.
+     *
+     * Before 1.1.0 a signature cut always ran to the end of the email, so with quote removal off the thread was
+     * still lost whenever the reply had a signature (an Outlook reply puts the quoted message below it).
+     *
+     * @param list<string> $selectors signature markers
+     */
+    private function cutSignaturesKeepingQuotes(DOMXPath $xpath, DOMElement $root, array $selectors): bool
+    {
+        $candidates = $this->markerNodes($xpath, $root, $selectors);
+        $boundaries = $this->markerNodes(
+            $xpath,
+            $root,
+            Settings::getList($this->settings, Settings::QUOTE_MARKER_LIST),
+            self::threadBoundaryQueries(),
+        );
+        if ($candidates === null || $boundaries === null) {
+            return false; // 04 P6/P7: too many markers to handle safely — leave the email to the fail-safe as it is
+        }
+        $after      = null; // the boundary of the last cut: later cuts only in the messages after it
+        $next       = 0;    // index into $boundaries: cut points only move forward
+        $cut        = false;
+        foreach ($candidates as $node) {
+            if (!$this->isInside($node, $root) || ($after !== null && !$this->isBefore($after, $node))) {
+                continue;
+            }
+            $split = $this->signatureSplit($node, $root);
+            if ($split === null) {
+                continue;
+            }
+            $boundary = $this->nextBoundary($split, $boundaries, $next, $root);
+            $this->cutUntil($split, $boundary, $root);
+            $cut = true;
+            if ($boundary === null) {
+                break;
+            }
+            $after = $boundary;
+        }
+        if ($cut) {
+            $this->applied[] = 'signature';
+        }
+        return $cut;
+    }
+
+    /** @return list<string> THREAD_BOUNDARY_QUERIES plus the header-label query. */
+    private static function threadBoundaryQueries(): array
+    {
+        $labels = array_map(
+            static fn(string $label): string => 'starts-with(normalize-space(.), "' . $label . ':")',
+            self::QUOTE_HEADER_LABELS,
+        );
+        return [...self::THREAD_BOUNDARY_QUERIES, './/text()[' . implode(' or ', $labels) . ']'];
+    }
+
+    /**
+     * Every node matching any of the selectors, in document order, each once (an XPath union: node-sets are ordered
+     * and free of duplicates). Null when there are more than MAX_THREAD_MARKERS (04 P7). The selectors are counted
+     * one by one first, so large node-sets are never merged.
+     *
+     * @param list<string> $selectors
+     * @param list<string> $extra_queries fixed XPath expressions, relative to $root (THREAD_BOUNDARY_QUERIES)
+     * @return list<DOMNode>|null
+     */
+    private function markerNodes(DOMXPath $xpath, DOMElement $root, array $selectors, array $extra_queries = []): ?array
+    {
+        $queries = [];
+        $total   = 0;
+        foreach ([...array_map(Selector::toXPath(...), $selectors), ...$extra_queries] as $query) {
+            $count = $query !== null ? $xpath->evaluate('count(' . $query . ')', $root) : 0;
+            if (!is_numeric($count) || $count <= 0) {
+                continue;
+            }
+            $total += (int) $count;
+            if ($total > self::MAX_THREAD_MARKERS) {
+                return null;
+            }
+            $queries[] = $query;
+        }
+        if ($queries === []) {
+            return [];
+        }
+        $found = $xpath->query(implode(' | ', $queries), $root);
+        if ($found === false) {
+            return [];
+        }
+        $nodes = [];
+        foreach ($found as $node) {
+            $nodes[] = $node;
+        }
+        return $nodes;
+    }
+
+    /**
+     * The first quote marker that starts after $node (inside it or after it in document order, not around it), or
+     * null when no quoted message follows. $next only moves forward: the nodes asked about come in document order.
+     *
+     * @param list<DOMNode> $boundaries in document order
+     */
+    private function nextBoundary(DOMNode $node, array $boundaries, int &$next, DOMElement $root): ?DOMNode
+    {
+        for ($count = count($boundaries); $next < $count; $next++) {
+            $boundary = $boundaries[$next];
+            if ($this->isInside($boundary, $root) && $this->isBefore($node, $boundary)) {
+                return $boundary;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Remove $node and everything after it in document order up to (not including) $boundary and the elements
+     * around it; without a boundary, up to the end (cutFrom()). The elements that hold the boundary stay, so the
+     * quoted message keeps its place in the structure.
+     */
+    private function cutUntil(DOMNode $node, ?DOMNode $boundary, DOMElement $root): void
+    {
+        if ($boundary === null) {
+            $this->cutFrom($node, $root);
+            return;
+        }
+        $remove = [];
+        if ($node->isSameNode($boundary) || $this->isInsideNode($boundary, $node)) {
+            $this->collectBefore($node, $boundary, $remove);
+        } else {
+            $remove[] = $node;
+            for ($current = $node; $current !== null && !$current->isSameNode($root); $current = $current->parentNode) {
+                for ($sibling = $current->nextSibling; $sibling !== null; $sibling = $sibling->nextSibling) {
+                    if ($sibling->isSameNode($boundary) || $this->isInsideNode($boundary, $sibling)) {
+                        $this->collectBefore($sibling, $boundary, $remove);
+                        break 2;
+                    }
+                    $remove[] = $sibling;
                 }
             }
         }
-        return false;
+        foreach ($remove as $item) {
+            $this->remove($item);
+        }
+    }
+
+    /**
+     * Collect the descendants of $container that come before $boundary (which is $container itself or inside it),
+     * without the elements that hold the boundary.
+     *
+     * @param list<DOMNode> $remove
+     */
+    private function collectBefore(DOMNode $container, DOMNode $boundary, array &$remove): void
+    {
+        while (!$container->isSameNode($boundary)) {
+            $next = null;
+            foreach ($container->childNodes as $child) {
+                if ($child->isSameNode($boundary) || $this->isInsideNode($boundary, $child)) {
+                    $next = $child;
+                    break;
+                }
+                $remove[] = $child;
+            }
+            if ($next === null) {
+                return;
+            }
+            $container = $next;
+        }
     }
 
     /**
@@ -312,7 +605,9 @@ final class Cleaner
      */
     private function isOutlookTemplate(DOMNode $node): bool
     {
-        return $node instanceof DOMElement && $node->getAttribute('id') === self::OUTLOOK_SIGNATURE_ID;
+        // Outlook renames ids in received mail, one "x_" per quoting level: x_Signature, x_x_Signature, ...
+        return $node instanceof DOMElement
+            && preg_match('/^(?:x_)*' . self::OUTLOOK_SIGNATURE_ID . '$/D', $node->getAttribute('id')) === 1;
     }
 
     /**
@@ -457,6 +752,11 @@ final class Cleaner
      */
     private function hasEnoughBefore(DOMNode $node, DOMElement $root): bool
     {
+        $anchor = $this->content_anchor;
+        $known  = $anchor !== null && $this->isInside($anchor, $root) && $this->isBefore($anchor, $node);
+        if ($known && !$this->isInsideNode($anchor, $node)) {
+            return true;
+        }
         $min    = 1;
         $length = 0;
         foreach ($this->textNodes($root) as $text) {
@@ -466,6 +766,7 @@ final class Cleaner
             if (!$this->isInsideNode($text, $node)) {
                 $length += mb_strlen(preg_replace('/[\s\p{Z}]+/u', '', $text->data) ?? '');
                 if ($length >= $min) {
+                    $this->content_anchor = $text;
                     return true;
                 }
             }
@@ -475,6 +776,7 @@ final class Cleaner
                 break;
             }
             if (!$this->isInsideNode($image, $node)) {
+                $this->content_anchor = $image;
                 return true;
             }
         }
@@ -513,6 +815,56 @@ final class Cleaner
             $seen_text = true;
         }
         return false;
+    }
+
+    /**
+     * Quote removal off (finding F-08): the sign-off cut of cutAtSignoff(), made in each message of the thread and
+     * only up to the start of the next quoted message.
+     */
+    private function cutAtSignoffKeepingQuotes(DOMXPath $xpath, DOMElement $root): bool
+    {
+        $phrases = $this->signoffPhrases();
+        if ($phrases === []) {
+            return false;
+        }
+        $boundaries = $this->markerNodes(
+            $xpath,
+            $root,
+            Settings::getList($this->settings, Settings::QUOTE_MARKER_LIST),
+            self::threadBoundaryQueries(),
+        );
+        if ($boundaries === null) {
+            return false; // 04 P6/P7, as in cutSignaturesKeepingQuotes()
+        }
+        $next      = 0;
+        $seen_text = false;
+        $cut       = false;
+        // After a cut, every text node still in the document comes after its boundary: cutUntil() removed all
+        // text between the cut point and the boundary, so detached nodes are all that has to be skipped.
+        foreach ($this->textNodes($root) as $text) {
+            if (!$this->isInside($text, $root)) {
+                continue;
+            }
+            $normalised = self::normalisePhrase($text->data);
+            if ($normalised === '') {
+                continue;
+            }
+            // Never cut at the very first line: the message would be empty (the fail-safe would keep it anyway).
+            if ($seen_text && isset($phrases[$normalised]) && $this->isOwnLine($text)) {
+                $boundary = $this->nextBoundary($text, $boundaries, $next, $root);
+                $this->cutUntil($text, $boundary, $root);
+                $cut = true;
+                if ($boundary === null) {
+                    break;
+                }
+                continue;
+            }
+            $seen_text = true;
+        }
+        if ($cut) {
+            $this->applied[] = 'signoff';
+        }
+        return $cut;
     }
 
     private function applyRulesToTextNodes(DOMElement $root): bool
@@ -771,19 +1123,8 @@ final class Cleaner
     /** Document order comparison via node paths (DOMNode has no compareDocumentPosition in PHP 8.2). */
     private function isBefore(DOMNode $a, DOMNode $b): bool
     {
-        $path = static function (DOMNode $n): array {
-            $indexes = [];
-            for (; $n->parentNode !== null; $n = $n->parentNode) {
-                $i = 0;
-                for ($s = $n->previousSibling; $s !== null; $s = $s->previousSibling) {
-                    $i++;
-                }
-                array_unshift($indexes, $i);
-            }
-            return $indexes;
-        };
-        $pa = $path($a);
-        $pb = $path($b);
+        $pa = $this->nodePath($a);
+        $pb = $this->nodePath($b);
         $n  = min(count($pa), count($pb));
         for ($i = 0; $i < $n; $i++) {
             if ($pa[$i] !== $pb[$i]) {
@@ -791,6 +1132,29 @@ final class Cleaner
             }
         }
         return count($pa) < count($pb); // an ancestor comes before its descendants
+    }
+
+    /**
+     * Index of each ancestor-or-self among its siblings, from the top. Long sibling runs (a mail of thousands of
+     * top-level lines) are counted by libxml through XPath instead of a PHP loop (04 P7); both count every node.
+     *
+     * @return list<int>
+     */
+    private function nodePath(DOMNode $n): array
+    {
+        $indexes = [];
+        for (; $n->parentNode !== null; $n = $n->parentNode) {
+            $i = 0;
+            for ($s = $n->previousSibling; $s !== null && $i < 64; $s = $s->previousSibling) {
+                $i++;
+            }
+            if ($s !== null && $n->ownerDocument !== null) {
+                $count = (new DOMXPath($n->ownerDocument))->evaluate('count(preceding-sibling::node())', $n);
+                $i     = is_numeric($count) ? (int) $count : $i;
+            }
+            $indexes[] = $i;
+        }
+        return array_reverse($indexes);
     }
 
     /** Embedded image sources only: cid: parts of the mail and data:image payloads; nothing fetched remotely. */

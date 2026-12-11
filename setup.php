@@ -31,9 +31,9 @@ use GlpiPlugin\Emailticketcleaner\ImportHook;
 use GlpiPlugin\Emailticketcleaner\Rule;
 use GlpiPlugin\Emailticketcleaner\Settings;
 
-define('PLUGIN_EMAILTICKETCLEANER_VERSION', '1.0.0');
+define('PLUGIN_EMAILTICKETCLEANER_VERSION', '1.1.0');
 // Declare only what was tested (PROJECT-REFERENCE §7 G0). Max is exclusive (core Plugin::checkGlpiVersion).
-// 1.0.0 is released for GLPI 11 only; GLPI 12 is declared once live-tested (decision 2026-11-26).
+// 1.0.0 and 1.1.0 are released for GLPI 11 only; GLPI 12 is declared once live-tested (decision 2026-11-26).
 // The GLPI 12 code paths (Compat\Glpi12) stay in place for that release.
 define('PLUGIN_EMAILTICKETCLEANER_MIN_GLPI', '11.0.11');
 define('PLUGIN_EMAILTICKETCLEANER_MAX_GLPI', '11.0.99');

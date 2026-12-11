@@ -20,7 +20,12 @@ ImportHook::preItemAdd()
 Cleaner::clean()  (pure PHP + DOM, no GLPI calls)
         0. remove blocks marked "removed on their own" (e.g. Microsoft 365 first-contact banner)
         1. cut at the earliest signature or quote marker, and everything after it
+           (Outlook's signature block: from where the signature text starts)
         2. cut at a sign-off phrase that stands on its own line
+           with quote removal off, 1 and 2 are made in each message of the thread and stop
+           where the next quoted message starts (a quote marker; without one a blockquote and
+           its "... wrote:" line, an <hr>, a dashed separator or a "From:"-style header line),
+           so the quoted messages are kept; plain text: the sign-off cut stops at the same lines
         3. admin regex rules on text nodes (message) and on the title
         4. strip formatting: keep text, links, lists, tables and GLPI inline images
         5. collect the GLPI tags of inline images that were in removed parts
@@ -53,6 +58,9 @@ GLPI saves the ticket or follow-up
 - **Output is a subset of the input.** The cleaner removes nodes, attributes and text; it never adds markup from
   the email. Rules are remove-only and run on text nodes, so they cannot create markup. GLPI's own sanitiser still
   runs on display.
+- **Admin settings are kept on update.** Install and update only add what is missing: keys not stored yet, and
+  list entries new in the shipped defaults since the stored defaults version (`Settings::installDefaults()`).
+  Nothing an admin changed or removed is overwritten or added back.
 - **Fail-safe.** Any exception, PCRE error, parse failure, or a result with fewer visible characters than the
   configured minimum keeps the input exactly as received. A follow-up with empty content would be refused by
   GLPI and the email lost, so the plugin never produces empty content.
@@ -70,8 +78,8 @@ GLPI saves the ticket or follow-up
 
 One code base. GLPI 12 declares some core properties with types (for example `public static string $rightname`)
 that GLPI 11 declares without, and a class redeclaring them fatals on the other version. Settings therefore use
-core `Config` instead of a class, and `Rule` extends a version-specific base selected by feature detection. 1.0.0
-declares GLPI 11 only; GLPI 12 is declared once it has passed live tests.
+core `Config` instead of a class, and `Rule` extends a version-specific base selected by feature detection.
+Releases up to 1.1.0 declare GLPI 11 only; GLPI 12 is declared once it has passed live tests.
 
 ## Translations
 

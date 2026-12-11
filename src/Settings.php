@@ -57,6 +57,48 @@ final class Settings
     /** Version of the shipped defaults last applied (one-time default changes on upgrade, context/02 hook.php). */
     public const DEFAULTS_VERSION = 'defaults_version';
 
+    /** Current version of the shipped defaults: 1 = 1.0.0, 2 = 1.1.0. */
+    public const CURRENT_DEFAULTS = 2;
+
+    /**
+     * List entries added to the shipped defaults per defaults version. On update, installDefaults() adds to the
+     * stored lists only the entries of versions newer than the stored one: entries an admin removed stay removed.
+     *
+     * @var array<int, array<string, list<string>>>
+     */
+    private const ADDED_DEFAULTS = [
+        2 => [
+            // Outlook renames ids in received mail ("x_" per quoting level): the quoted messages' own signatures
+            // and the boundaries between them (finding F-08).
+            self::SIGNATURE_MARKER_LIST => ['[id^=x_][id*=_Signature]'],
+            self::QUOTE_MARKER_LIST     => ['[id^=x_][id*=_appendonsend]', '[id^=x_][id*=_divRplyFwdMsg]'],
+            self::SIGNOFF_LIST          => [
+                // French
+                'Cordialement', 'Bien cordialement', 'Bien à vous', 'Meilleures salutations',
+                'Envoyé de mon iPhone', 'Envoyé de mon iPad',
+                // Spanish
+                'Saludos', 'Un saludo', 'Saludos cordiales', 'Atentamente', 'Enviado desde mi iPhone',
+                // Italian
+                'Cordiali saluti', 'Distinti saluti', 'Saluti', 'Inviato da iPhone',
+                // Dutch
+                'Met vriendelijke groet', 'Met vriendelijke groeten', 'Vriendelijke groet', 'Mvg', 'Groeten',
+                'Verstuurd vanaf mijn iPhone',
+                // Portuguese
+                'Atenciosamente', 'Cumprimentos', 'Melhores cumprimentos', 'Com os melhores cumprimentos',
+                'Enviado do meu iPhone',
+                // Polish
+                'Pozdrawiam', 'Pozdrawiam serdecznie', 'Serdecznie pozdrawiam', 'Z poważaniem',
+                // Hungarian
+                'Üdvözlettel', 'Tisztelettel', 'Üdv',
+                // Czech and Slovak (closings in 1.0.0)
+                'S úctou', 'Odesláno z iPhonu', 'Odoslané z iPhonu',
+                // Croatian, Bosnian, Serbian (Latin and Cyrillic), Slovenian
+                'Lijep pozdrav', 'Srdačan pozdrav', 'S poštovanjem', 'Pozdrav', 'Srdačno', 'Lep pozdrav',
+                'Срдачан поздрав', 'С поштовањем', 'Lepo pozdravljeni', 'S spoštovanjem',
+            ],
+        ],
+    ];
+
     /** Bounds for list input (04 P2/P7). */
     public const MAX_LIST_ENTRIES   = 200;
     public const MAX_ENTRY_LENGTH   = 200;
@@ -65,11 +107,28 @@ final class Settings
     private static ?array $cache = null;
 
     /**
-     * Shipped defaults. The marker and sign-off lists are initial and are finalised from the sample emails.
+     * Shipped defaults: the 1.0.0 lists plus the entries added since (ADDED_DEFAULTS).
      *
      * @return array<string, string>
      */
     public static function getDefaults(): array
+    {
+        $defaults = self::getDefaultsV1();
+        foreach (self::ADDED_DEFAULTS as $added) {
+            foreach ($added as $list => $entries) {
+                $defaults[$list] = implode("\n", self::normaliseList($defaults[$list] . "\n" . implode("\n", $entries)));
+            }
+        }
+        $defaults[self::DEFAULTS_VERSION] = (string) self::CURRENT_DEFAULTS;
+        return $defaults;
+    }
+
+    /**
+     * The defaults as shipped in 1.0.0 (defaults version 1). Reviewed against the client samples.
+     *
+     * @return array<string, string>
+     */
+    private static function getDefaultsV1(): array
     {
         return [
             self::SIGNATURE_MARKERS => '1',
@@ -233,13 +292,40 @@ final class Settings
         return $rejected;
     }
 
-    /** Write defaults for keys that are not stored yet (install / upgrade). Never overwrites admin choices. */
+    /**
+     * Install / update: write defaults for keys that are not stored yet, then add to the stored lists the entries
+     * shipped since the stored defaults version (ADDED_DEFAULTS). Never changes or removes an admin's entries or
+     * switches, and never re-adds an entry of an older defaults version.
+     */
     public static function installDefaults(): void
     {
         $stored  = Config::getConfigurationValues(self::CONTEXT);
-        $missing = array_diff_key(self::getDefaults(), is_array($stored) ? $stored : []);
+        $stored  = is_array($stored) ? $stored : [];
+        $missing = array_diff_key(self::getDefaults(), $stored);
         if ($missing !== []) {
             Config::setConfigurationValues(self::CONTEXT, $missing);
+        }
+
+        // A fresh install got the current defaults (and version) above; only an older install is brought up.
+        if ($stored === []) {
+            $from = self::CURRENT_DEFAULTS;
+        } elseif (isset($stored[self::DEFAULTS_VERSION]) && is_numeric($stored[self::DEFAULTS_VERSION])) {
+            $from = (int) $stored[self::DEFAULTS_VERSION];
+        } else {
+            $from = 1;
+        }
+        if ($from < self::CURRENT_DEFAULTS) {
+            $values = [self::DEFAULTS_VERSION => (string) self::CURRENT_DEFAULTS];
+            foreach (self::ADDED_DEFAULTS as $version => $added) {
+                if ($version <= $from) {
+                    continue;
+                }
+                foreach ($added as $list => $entries) {
+                    $current       = $values[$list] ?? (string) ($stored[$list] ?? '');
+                    $values[$list] = implode("\n", self::normaliseList($current . "\n" . implode("\n", $entries)));
+                }
+            }
+            Config::setConfigurationValues(self::CONTEXT, $values);
         }
         self::$cache = null;
     }
